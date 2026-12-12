@@ -459,43 +459,21 @@ suite("parseOutput", () => {
 	});
 
 	suite("Error scenarios", () => {
-		test("handles empty stdout gracefully", () => {
-			const filePath = path.resolve("workspace", "query.sql");
-			const uri = URI.file(filePath).toString();
-			const stdout = "";
-
-			const diagnostics = parseOutput({ stdout, uri, cwd: null });
-
-			assert.strictEqual(diagnostics.length, 0);
-		});
-
-		test("handles malformed JSON gracefully", () => {
-			const filePath = path.resolve("workspace", "query.sql");
-			const uri = URI.file(filePath).toString();
-			const stdout = "this is not valid JSON";
-
-			const diagnostics = parseOutput({
-				stdout,
-				uri,
-				cwd: path.resolve("workspace"),
+		for (const stdout of [
+			"",
+			"not JSON",
+			"null",
+			"{}",
+			'{"files":[null]}',
+			'{"files":[{"filePath":"<stdin>","diagnostics":[null]}]}',
+		]) {
+			test(`rejects invalid lint output: ${stdout}`, () => {
+				assert.throws(
+					() => parseOutput({ stdout, uri: "file:///test.sql", cwd: null }),
+					/Invalid lint output/,
+				);
 			});
-
-			assert.strictEqual(diagnostics.length, 0);
-		});
-
-		test("handles JSON without files array gracefully", () => {
-			const filePath = path.resolve("workspace", "query.sql");
-			const uri = URI.file(filePath).toString();
-			const stdout = JSON.stringify({ tool: "tsqlrefine", version: "1.0.0" });
-
-			const diagnostics = parseOutput({
-				stdout,
-				uri,
-				cwd: path.resolve("workspace"),
-			});
-
-			assert.strictEqual(diagnostics.length, 0);
-		});
+		}
 
 		test("handles unicode in error messages", () => {
 			const cwd = path.resolve("workspace");
@@ -553,51 +531,17 @@ suite("parseOutput", () => {
 	});
 
 	suite("Property-based tests", () => {
-		test("property: malformed JSON returns empty array", () => {
+		test("property: malformed JSON and missing files are rejected", () => {
 			fc.assert(
-				fc.property(
-					fc.string().filter((s) => {
-						try {
-							JSON.parse(s);
-							return false; // Skip valid JSON
-						} catch {
-							return true; // Keep invalid JSON
-						}
-					}),
-					(invalidJson) => {
-						const filePath = path.resolve("test.sql");
-						const uri = URI.file(filePath).toString();
-						const diagnostics = parseOutput({
-							stdout: invalidJson,
-							uri,
-							cwd: null,
-						});
-						return diagnostics.length === 0;
-					},
-				),
+				fc.property(fc.string(), (value) => {
+					for (const stdout of [`!${value}`, JSON.stringify({ tool: value })]) {
+						assert.throws(
+							() => parseOutput({ stdout, uri: "file:///test.sql", cwd: null }),
+							/Invalid lint output/,
+						);
+					}
+				}),
 				{ numRuns: 200 },
-			);
-		});
-
-		test("property: empty stdout returns empty array", () => {
-			const filePath = path.resolve("test.sql");
-			const uri = URI.file(filePath).toString();
-			const diagnostics = parseOutput({ stdout: "", uri, cwd: null });
-			assert.strictEqual(diagnostics.length, 0);
-		});
-
-		test("property: missing files array returns empty array", () => {
-			fc.assert(
-				fc.property(
-					fc.record({ tool: fc.string(), version: fc.string() }),
-					(invalidStructure) => {
-						const stdout = JSON.stringify(invalidStructure);
-						const filePath = path.resolve("test.sql");
-						const uri = URI.file(filePath).toString();
-						const diagnostics = parseOutput({ stdout, uri, cwd: null });
-						return diagnostics.length === 0;
-					},
-				),
 			);
 		});
 

@@ -59,6 +59,7 @@ export class LintScheduler {
 	private readonly options: SchedulerOptions;
 	private readonly semaphore: Semaphore;
 	private readonly pendingByUri = new Map<string, PendingLint>();
+	private readonly waitingManual = new Map<string, Promise<number>>();
 	private readonly debounceTimerByUri = new Map<string, NodeJS.Timeout>();
 	private readonly queuedUris: string[] = [];
 	private readonly queuedUriSet = new Set<string>();
@@ -72,6 +73,7 @@ export class LintScheduler {
 	clear(uri: string): void {
 		this.clearDebounce(uri);
 		this.pendingByUri.delete(uri);
+		this.waitingManual.delete(uri);
 		this.removeFromQueue(uri);
 		this.queuedUriSet.delete(uri);
 	}
@@ -82,9 +84,15 @@ export class LintScheduler {
 		version: number | null,
 		debounceMs?: number,
 	): Promise<number> {
-		this.pendingByUri.set(uri, { reason, version });
+		// A waiting manual request will lint the latest version, including later saves.
+		const waiting = this.waitingManual.get(uri);
+		if (waiting) return reason === "manual" ? waiting : Promise.resolve(0);
+		const pending = { reason, version };
+		this.pendingByUri.set(uri, pending);
 		if (reason === "manual") {
-			return this.runWhenPossible(uri);
+			const result = this.runWhenPossible(uri, pending);
+			this.waitingManual.set(uri, result);
+			return result;
 		}
 		this.scheduleLint(uri, reason, debounceMs);
 		return Promise.resolve(0);
@@ -126,10 +134,20 @@ export class LintScheduler {
 		await this.runWithRelease(uri, release, false);
 	}
 
-	private async runWhenPossible(uri: string): Promise<number> {
+	private async runWhenPossible(
+		uri: string,
+		pending: PendingLint,
+	): Promise<number> {
 		this.clearDebounce(uri);
 		this.removeFromQueue(uri);
 		const release = await this.semaphore.acquire();
+		// clear() may have invalidated this waiter and the URI may have reopened.
+		if (this.pendingByUri.get(uri) !== pending) {
+			release();
+			this.drainQueue();
+			return -1;
+		}
+		this.waitingManual.delete(uri);
 		return await this.runWithRelease(uri, release, true);
 	}
 

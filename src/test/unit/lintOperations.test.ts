@@ -303,46 +303,65 @@ suite("lintOperations", () => {
 		});
 	});
 
-	test("treats a null exit code as failure without clearing diagnostics", async () => {
-		const diagnosticsCalls: unknown[] = [];
-		const connection = {
-			window: { showWarningMessage: async () => undefined },
-			console: {
-				debug: () => {},
-				log: () => {},
-				warn: () => {},
-				error: () => {},
-			},
-			sendDiagnostics: (params: unknown) => diagnosticsCalls.push(params),
-		} as unknown as Connection;
-		const document = TextDocumentImpl.create(
-			"file:///test.sql",
-			"sql",
-			1,
-			"SELECT 1;",
-		);
-		const context = createMockDocumentContext({
-			uri: document.uri,
-			documentText: document.getText(),
-			effectiveSettings: createTestSettings(),
-		});
+	for (const exitCode of [null, 0, 1]) {
+		test(`preserves diagnostics on truncated output with exit code ${exitCode}`, async () => {
+			const diagnosticsCalls: unknown[] = [];
+			const connection = {
+				window: { showWarningMessage: async () => undefined },
+				console: {
+					debug: () => {},
+					log: () => {},
+					warn: () => {},
+					error: () => {},
+				},
+				sendDiagnostics: (params: unknown) => diagnosticsCalls.push(params),
+			} as unknown as Connection;
+			const document = TextDocumentImpl.create(
+				"file:///test.sql",
+				"sql",
+				1,
+				"SELECT 1;",
+			);
+			const context = createMockDocumentContext({
+				uri: document.uri,
+				documentText: document.getText(),
+				effectiveSettings: createTestSettings(),
+			});
 
+			const result = await executeLint(context, document, "manual", {
+				connection,
+				notificationManager: new NotificationManager(connection),
+				lintStateManager: new DocumentStateManager(),
+				runner: async () => ({
+					stdout: "{truncated",
+					stderr: exitCode === null ? "output limit exceeded" : "",
+					exitCode,
+					timedOut: false,
+					cancelled: false,
+				}),
+			});
+
+			assert.strictEqual(result.success, false);
+			assert.strictEqual(result.diagnosticsCount, -1);
+			assert.strictEqual(diagnosticsCalls.length, 0);
+		});
+	}
+	test("a cancelled executable lookup cannot republish diagnostics", async () => {
+		const { connection, calls } = createMockConnection();
+		const document = createMockTextDocument();
+		const context = createMockDocumentContext({ uri: document.uri });
+		const lintStateManager = new DocumentStateManager();
 		const result = await executeLint(context, document, "manual", {
 			connection,
 			notificationManager: new NotificationManager(connection),
-			lintStateManager: new DocumentStateManager(),
-			runner: async () => ({
-				stdout: "{truncated",
-				stderr: "output limit exceeded",
-				exitCode: null,
-				timedOut: false,
-				cancelled: false,
-			}),
+			lintStateManager,
+			runner: async () => {
+				lintStateManager.cancelInFlight(document.uri);
+				throw new MissingTsqlRefineError("cancelled lookup");
+			},
 		});
-
 		assert.strictEqual(result.success, false);
-		assert.strictEqual(result.diagnosticsCount, -1);
-		assert.strictEqual(diagnosticsCalls.length, 0);
+		assert.strictEqual(calls.sendDiagnostics.length, 0);
 	});
 
 	test("reports a typed missing executable error as a diagnostic", async () => {

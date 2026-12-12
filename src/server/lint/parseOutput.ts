@@ -73,21 +73,14 @@ function mapSeverity(severity: number | undefined): DiagnosticSeverity {
 const STDIN_MARKER = "<stdin>";
 
 export function parseOutput(options: ParseOutputOptions): Diagnostic[] {
-	if (!options.stdout.trim()) {
-		return [];
-	}
-
 	let parsed: CliJsonOutput;
 	try {
 		parsed = JSON.parse(options.stdout) as CliJsonOutput;
 	} catch {
-		options.logger?.debug(`[parseOutput] Failed to parse JSON output`);
-		return [];
+		throw new Error("Invalid lint output: expected JSON");
 	}
-
-	if (!Array.isArray(parsed.files)) {
-		options.logger?.debug(`[parseOutput] No files array in JSON output`);
-		return [];
+	if (!Array.isArray(parsed?.files)) {
+		throw new Error("Invalid lint output: expected a files array");
 	}
 
 	const targetPath = normalizeForCompare(URI.parse(options.uri).fsPath);
@@ -107,6 +100,12 @@ export function parseOutput(options: ParseOutputOptions): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 
 	for (const file of parsed.files) {
+		if (
+			typeof file?.filePath !== "string" ||
+			!Array.isArray(file.diagnostics)
+		) {
+			throw new Error("Invalid lint output: invalid file entry");
+		}
 		const resolvedPath =
 			file.filePath === STDIN_MARKER
 				? targetPath
@@ -121,23 +120,15 @@ export function parseOutput(options: ParseOutputOptions): Diagnostic[] {
 			continue;
 		}
 
-		if (!Array.isArray(file.diagnostics)) {
-			continue;
-		}
-
 		for (const diag of file.diagnostics) {
 			if (
-				typeof diag.message !== "string" ||
+				typeof diag?.message !== "string" ||
 				typeof diag.range?.start?.line !== "number" ||
 				typeof diag.range?.start?.character !== "number" ||
 				typeof diag.range?.end?.line !== "number" ||
 				typeof diag.range?.end?.character !== "number"
 			) {
-				options.logger?.debug(
-					() =>
-						`[parseOutput] Skipping malformed diagnostic: ${JSON.stringify(diag)}`,
-				);
-				continue;
+				throw new Error("Invalid lint output: malformed diagnostic");
 			}
 			const diagnostic: Diagnostic = {
 				message: diag.message,
