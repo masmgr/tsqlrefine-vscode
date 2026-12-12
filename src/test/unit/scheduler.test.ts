@@ -289,6 +289,45 @@ suite("scheduler", () => {
 			assert.strictEqual(calls[1]?.pending.reason, "manual");
 		});
 
+		test("a queued manual lint absorbs saves, typing and duplicate manual requests", async () => {
+			let version = 1;
+			const calls: PendingLint[] = [];
+			const scheduler = new LintScheduler({
+				maxConcurrentRuns: 1,
+				getDocumentVersion: () => version,
+				runLint: async (uri, pending) => {
+					if (uri === "busy") await sleep(50);
+					else calls.push(pending);
+					return 7;
+				},
+			});
+			void scheduler.requestLint("busy", "open", 1);
+			const manual = scheduler.requestLint("file", "manual", 1);
+			version = 2;
+			await scheduler.requestLint("file", "type", 2, 10);
+			await scheduler.requestLint("file", "save", 2);
+			const second = scheduler.requestLint("file", "manual", 2);
+			await advance(100);
+			assert.deepStrictEqual(await Promise.all([manual, second]), [7, 7]);
+			assert.deepStrictEqual(calls, [{ reason: "manual", version: 2 }]);
+		});
+
+		test("a cleared manual waiter cannot consume a reopened document's request", async () => {
+			const { calls, runLint } = createMockRunLint();
+			const scheduler = new LintScheduler({
+				maxConcurrentRuns: 1,
+				getDocumentVersion: () => 1,
+				runLint,
+			});
+			const old = scheduler.requestLint("file", "manual", 1);
+			scheduler.clear("file");
+			await scheduler.requestLint("file", "type", 1, 50);
+			assert.strictEqual(await old, -1);
+			assert.strictEqual(calls.length, 0);
+			await advance(60);
+			assert.strictEqual(calls[0]?.pending.reason, "type");
+		});
+
 		test("clears debounce timer on manual request", async () => {
 			const versions = new Map([["file.sql", 1]]);
 			const { runLint, calls } = createMockRunLint();

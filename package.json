@@ -55,6 +55,7 @@
 			},
 			{
 				"command": "tsqlrefine.fix",
+				"enablement": "config.tsqlrefine.enableFix",
 				"title": "TSQLRefine: Fix",
 				"category": "TSQLRefine"
 			},

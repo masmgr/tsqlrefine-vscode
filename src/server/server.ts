@@ -147,6 +147,13 @@ connection.onDidChangeConfiguration(async () => {
 	const previousPath = settingsManager.getSettings().path;
 	await settingsManager.refreshSettings();
 
+	if (!settingsManager.getSettings().enableLint) {
+		for (const { uri } of documents.all()) {
+			scheduler.clear(uri);
+			lintStateManager.cancelInFlight(uri);
+			connection.sendDiagnostics({ uri, diagnostics: [] });
+		}
+	}
 	if (previousPath !== settingsManager.getSettings().path) {
 		await verifyInstallation();
 	}
@@ -156,11 +163,16 @@ connection.onDidChangeConfiguration(async () => {
 // Document Event Handlers
 // ============================================================================
 
+// TextDocuments fires didChangeContent immediately after didOpen, even
+// though the user has not edited the initial contents.
+const opening = new WeakSet<TextDocument>();
 documents.onDidChangeContent((change) => {
+	if (opening.delete(change.document)) return;
 	void handleDidChangeContent(change.document);
 });
 
 documents.onDidOpen((change) => {
+	opening.add(change.document);
 	void handleDidOpen(change.document);
 });
 
@@ -172,6 +184,8 @@ documents.onDidClose((change) => {
 	const uri = change.document.uri;
 	scheduler.clear(uri);
 	lintStateManager.clearAll(uri);
+	formatStateManager.clearAll(uri);
+	fixStateManager.clearAll(uri);
 	settingsManager.invalidateDocument(uri);
 	connection.sendDiagnostics({ uri, diagnostics: [] });
 });
@@ -267,6 +281,11 @@ connection.onCodeAction(
 			return null;
 		}
 
+		const settings = await settingsManager.getSettingsForDocument(
+			params.textDocument.uri,
+		);
+		if (!settings.enableFix) return null;
+
 		// Create the Code Action without executing fix yet.
 		// The fix will be executed when the user selects the action.
 		const codeAction: CodeAction = {
@@ -319,7 +338,11 @@ async function handleDidChangeContent(document: TextDocument): Promise<void> {
 		const docSettings = await settingsManager.getSettingsForDocument(
 			document.uri,
 		);
-		if (!docSettings.runOnType || !docSettings.enableLint) {
+		if (
+			documents.get(document.uri) !== document ||
+			!docSettings.runOnType ||
+			!docSettings.enableLint
+		) {
 			return;
 		}
 		lintStateManager.cancelInFlight(document.uri);
@@ -341,7 +364,11 @@ async function handleDidSave(document: TextDocument): Promise<void> {
 		const uri = document.uri;
 		lintStateManager.setSavedVersion(uri, document.version);
 		const docSettings = await settingsManager.getSettingsForDocument(uri);
-		if (docSettings.runOnSave && docSettings.enableLint) {
+		if (
+			documents.get(uri) === document &&
+			docSettings.runOnSave &&
+			docSettings.enableLint
+		) {
 			void requestLint(uri, "save", document.version);
 		}
 	} catch (error) {
@@ -359,7 +386,11 @@ async function handleDidOpen(document: TextDocument): Promise<void> {
 		}
 
 		const docSettings = await settingsManager.getSettingsForDocument(uri);
-		if (docSettings.runOnOpen && docSettings.enableLint) {
+		if (
+			documents.get(uri) === document &&
+			docSettings.runOnOpen &&
+			docSettings.enableLint
+		) {
 			void requestLint(uri, "open", document.version);
 		}
 	} catch (error) {
@@ -403,7 +434,7 @@ async function runLintNow(uri: string, reason: LintReason): Promise<number> {
 			const result = await executeLint(context, document, reason, lintDeps);
 			return result.diagnosticsCount;
 		},
-		0,
+		-1,
 	);
 }
 
@@ -476,6 +507,13 @@ async function withDocumentOperation<T>(
 		workspaceFolders,
 		isSavedFn: (doc) => isSaved(doc),
 	});
+	// A close or configuration change can happen while resolving the config path.
+	if (
+		documents.get(uri) !== document ||
+		(operation === "Lint" && !settingsManager.getSettings().enableLint)
+	) {
+		return notFoundResult;
+	}
 	connection.sendNotification("tsqlrefine/operationState", {
 		state: "started",
 	});

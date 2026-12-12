@@ -11,7 +11,7 @@ import {
 	runWithInFlight,
 } from "../shared/operationExecution";
 import { firstLine, resolveTargetFilePath } from "../shared/textUtils";
-import type { ProcessRunResult } from "../shared/types";
+import { createCancelledResult, type ProcessRunResult } from "../shared/types";
 import type { DocumentStateManager } from "../state/documentStateManager";
 import type { NotificationManager } from "../state/notificationManager";
 import { parseOutput } from "./parseOutput";
@@ -96,6 +96,10 @@ export async function executeLint(
 				settings: effectiveSettings,
 				signal: controller.signal,
 				stdin: documentText,
+			}).catch((error: unknown) => {
+				// Command resolution can fail after a document has closed or lint was disabled.
+				if (controller.signal.aborted) return createCancelledResult();
+				throw error;
 			}),
 		);
 	} catch (error) {
@@ -121,17 +125,22 @@ export async function executeLint(
 		path.resolve(cwd, "untitled.sql"),
 	];
 
-	const diagnostics = parseOutput({
-		stdout: result.stdout,
-		uri,
-		cwd,
-		targetPaths,
-		logger: {
-			debug: (message: string | (() => string)) =>
-				notificationManager.debug(message),
-		},
-	});
-
+	let diagnostics: Diagnostic[];
+	try {
+		diagnostics = parseOutput({
+			stdout: result.stdout,
+			uri,
+			cwd,
+			targetPaths,
+			logger: {
+				debug: (message: string | (() => string)) =>
+					notificationManager.debug(message),
+			},
+		});
+	} catch (error) {
+		notificationManager.notifyRunFailure(error);
+		return { diagnosticsCount: -1, success: false };
+	}
 	connection.sendDiagnostics({ uri, diagnostics });
 	return { diagnosticsCount: diagnostics.length, success: true };
 }
@@ -174,12 +183,13 @@ async function handleLintError(
 	);
 
 	if (error instanceof MissingTsqlRefineError) {
-		await notificationManager.maybeNotifyMissingTsqlRefine(message);
 		notificationManager.warn(`tsqlrefine: ${message}`);
 		connection.sendDiagnostics({
 			uri,
 			diagnostics: [createMissingTsqlRefineDiagnostic(message)],
 		});
+		// Publish before waiting for the user to dismiss the installation prompt.
+		await notificationManager.maybeNotifyMissingTsqlRefine(message);
 	} else {
 		notificationManager.notifyRunFailure(error);
 		connection.sendDiagnostics({ uri, diagnostics: [] });
