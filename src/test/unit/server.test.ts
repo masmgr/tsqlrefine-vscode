@@ -1,5 +1,6 @@
 import * as assert from "node:assert";
 import { fork } from "node:child_process";
+import { once } from "node:events";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -22,6 +23,7 @@ suite("language server lifecycle", () => {
 			path: process.execPath,
 			enableLint: true,
 			enableFix: false,
+			enableFormat: false,
 			runOnOpen: false,
 			runOnType: true,
 			debounceMs: 5,
@@ -88,9 +90,25 @@ suite("language server lifecycle", () => {
 			});
 			for (let i = 0; i < 100 && reports.length < 2; i++) await delay(10);
 			assert.deepStrictEqual(reports[1]?.diagnostics, []);
+			// Disabled operations must reject direct command requests too.
+			for (const operation of ["lint", "format", "fix"]) {
+				const result = await client.sendRequest<{ ok: boolean }>(
+					`tsqlrefine/${operation}Document`,
+					{ uri },
+				);
+				assert.strictEqual(result.ok, false, operation);
+			}
+			await client.sendNotification("textDocument/didClose", {
+				textDocument: { uri },
+			});
+			// Let Node flush the child process coverage before the test finishes.
+			await client.sendRequest("shutdown");
+			const exited = once(child, "exit", { signal: AbortSignal.timeout(2000) });
+			await client.sendNotification("exit");
+			assert.deepStrictEqual(await exited, [0, null]);
 		} finally {
 			client.dispose();
-			child.kill();
+			if (child.exitCode === null && child.signalCode === null) child.kill();
 		}
 	});
 });
